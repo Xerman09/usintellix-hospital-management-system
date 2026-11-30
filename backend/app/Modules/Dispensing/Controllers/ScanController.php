@@ -2,8 +2,12 @@
 
 namespace App\Modules\Dispensing\Controllers;
 
+use App\Core\AuditLogger;
+use App\Core\Cache;
+use App\Core\Channel;
 use App\Core\Controller;
 use App\Core\Request;
+use App\Core\Session;
 use App\Modules\Dispensing\Services\ScanLookupService;
 
 /**
@@ -32,18 +36,76 @@ class ScanController extends Controller
         $this->success($result, $result['message']);
     }
 
-    /** Query: code (a patient number), expected_patient_id? */
+    /**
+     * Patient lookups one user may make in PATIENT_WINDOW_SECONDS. A counter
+     * scans one wristband per dispensing, so this is far above real use, and
+     * far below what walking PAT-000001, PAT-000002, ... needs.
+     */
+    private const PATIENT_LOOKUPS_PER_WINDOW = 60;
+
+    private const PATIENT_WINDOW_SECONDS = 600;
+
+    /**
+     * Query: code (a patient number), expected_patient_id?
+     *
+     * This returns a patient's name, sex and age for any patient number, and
+     * patient numbers are sequential. It used to do so with no PHI-access
+     * audit (unlike opening the prescription) and no limit, so a dispensing
+     * account could list the hospital's patients unseen. Every match is now
+     * audited against the patient, and lookups are limited per user.
+     */
     public function patient(): void
     {
         $request = new Request();
         $expected = (int) $request->input('expected_patient_id', 0);
+        $user = Session::get('user');
+        $userId = (int) ($user['id'] ?? 0);
+
+        if (!$this->allowPatientLookup($userId)) {
+            $this->error('Too many patient look-ups in a short time. Wait a few minutes and try again.', 429);
+            return;
+        }
 
         $result = $this->service->patient(
             (string) $request->input('code', ''),
             $expected > 0 ? $expected : null
         );
 
+        if (!empty($result['found']) && !empty($result['patient']['id'])) {
+            AuditLogger::log(
+                AuditLogger::CATEGORY_CHART,
+                AuditLogger::ACTION_CHART_VIEW,
+                'Looked up patient ' . ($result['patient']['patient_no'] ?? '') . ' by wristband/ID scan'
+                    . ($expected > 0 ? ($result['matches_expected'] === false ? ' (did NOT match the prescription)' : ' to confirm a prescription') : ' with no prescription to match')
+                    . ' (' . Channel::describe() . ').',
+                (int) $result['patient']['id'],
+                $userId ?: null,
+                $user['role'] ?? null
+            );
+        }
+
         $this->success($result, $result['message']);
+    }
+
+    /** Count this lookup against the user's window; false once it is used up. */
+    private function allowPatientLookup(int $userId): bool
+    {
+        $key = 'scan_patient_' . ($userId ?: 'anon');
+        $now = time();
+        $entry = Cache::get($key);
+
+        if (!is_array($entry) || (int) ($entry['started'] ?? 0) + self::PATIENT_WINDOW_SECONDS <= $now) {
+            $entry = ['started' => $now, 'count' => 0];
+        }
+
+        if ((int) $entry['count'] >= self::PATIENT_LOOKUPS_PER_WINDOW) {
+            return false;
+        }
+
+        $entry['count'] = (int) $entry['count'] + 1;
+        Cache::set($key, $entry, max(1, (int) $entry['started'] + self::PATIENT_WINDOW_SECONDS - $now));
+
+        return true;
     }
 
     /** Query: code (a pack barcode or lot number), expected_drug_id?, warehouse_id? */
