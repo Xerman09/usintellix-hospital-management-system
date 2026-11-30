@@ -96,9 +96,9 @@ class PharmacyBatchRecallController extends Controller
             return;
         }
 
-        $result = $this->service->updateRecallStatus($id, $status, $notes, $userId);
+        $result = $this->service->updateRecallStatus($id, $status, is_string($notes) ? $notes : null, $userId, isset($user['role']) ? (string) $user['role'] : null);
         if (!$result['success']) {
-            $this->error($result['message'], 422);
+            $this->error($result['message'], !empty($result['not_found']) ? 404 : 422, $result['errors'] ?? null);
             return;
         }
 

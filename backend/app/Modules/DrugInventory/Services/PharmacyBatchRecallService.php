@@ -420,35 +420,105 @@ class PharmacyBatchRecallService
     /**
      * Update status of recall: 'quarantined', 'returned_to_supplier', 'closed'
      */
-    public function updateRecallStatus(int $id, string $status, ?string $notes, int $userId): array
+    /** Recall states in the order a recall moves through them. */
+    public const STATUS_ORDER = ['active', 'quarantined', 'returned_to_supplier', 'closed'];
+
+    /**
+     * Where a recall may go next. Forward only, the same rule the pharmacy
+     * tablet applies (src/api/inventoryViews.js nextRecallStatuses): before,
+     * the server accepted any of the four states from any state, so a closed
+     * recall could be set back to active by anyone allowed on the route.
+     * An admin may still make a backward correction, with a note.
+     */
+    public static function allowedTransition(string $from, string $to, bool $isAdmin): bool
+    {
+        $fromIdx = array_search($from, self::STATUS_ORDER, true);
+        $toIdx = array_search($to, self::STATUS_ORDER, true);
+
+        if ($fromIdx === false || $toIdx === false || $fromIdx === $toIdx) {
+            return false;
+        }
+
+        return $toIdx > $fromIdx || $isAdmin;
+    }
+
+    public function updateRecallStatus(int $id, string $status, ?string $notes, int $userId, ?string $role = null): array
     {
         $db = Database::connection();
         self::ensureTableExists($db);
 
-        $validStatuses = ['active', 'quarantined', 'returned_to_supplier', 'closed'];
-        if (!in_array($status, $validStatuses, true)) {
+        if (!in_array($status, self::STATUS_ORDER, true)) {
             return ['success' => false, 'message' => 'Invalid recall status.'];
         }
 
-        $now = date('Y-m-d H:i:s');
-        $isClosing = ($status === 'closed');
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Your session has no user, so the change cannot be recorded. Sign in again.'];
+        }
 
-        $stmt = $db->prepare("
-            UPDATE pharmacy_batch_recalls
-            SET status = :status,
-                notes = COALESCE(:notes, notes),
-                closed_at = CASE WHEN :is_closing = 1 THEN :now ELSE closed_at END,
-                closed_by = CASE WHEN :is_closing = 1 THEN :user ELSE closed_by END
-            WHERE id = :id
-        ");
-        $stmt->execute([
-            'status' => $status,
-            'notes' => $notes ? trim($notes) : null,
-            'is_closing' => $isClosing ? 1 : 0,
-            'now' => $now,
-            'user' => $userId ?: 1,
-            'id' => $id
-        ]);
+        $note = trim((string) $notes);
+        $isAdmin = $role !== null && \App\Core\RoleAccess::is($role, 'admin');
+
+        $db->beginTransaction();
+        try {
+            $stmt = $db->prepare("SELECT id, recall_number, status, notes FROM pharmacy_batch_recalls WHERE id = :id FOR UPDATE");
+            $stmt->execute(['id' => $id]);
+            $recall = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            $refusal = null;
+            if (!$recall) {
+                $refusal = ['success' => false, 'message' => 'Batch recall record not found.', 'not_found' => true];
+            } elseif ($recall['status'] === $status) {
+                $refusal = ['success' => false, 'message' => "Recall {$recall['recall_number']} is already {$status}."];
+            } elseif (!self::allowedTransition($recall['status'], $status, $isAdmin)) {
+                $refusal = ['success' => false, 'message' => "Recall {$recall['recall_number']} cannot go from {$recall['status']} back to {$status}. "
+                    . 'Only an administrator can make that correction.'];
+            } elseif ($status === 'closed' && $note === '') {
+                $refusal = ['success' => false, 'message' => 'Enter a closing note: how the stock was reconciled and patients notified.',
+                    'errors' => ['notes' => 'A closing note is required.']];
+            } elseif (array_search($status, self::STATUS_ORDER, true) < array_search($recall['status'], self::STATUS_ORDER, true) && $note === '') {
+                $refusal = ['success' => false, 'message' => 'Say why the recall is being moved back.',
+                    'errors' => ['notes' => 'A note is required for a backward correction.']];
+            }
+
+            if ($refusal) {
+                $db->rollBack();
+                return $refusal;
+            }
+
+            $now = date('Y-m-d H:i:s');
+            $isClosing = ($status === 'closed');
+
+            // Notes are appended, not replaced, so the record keeps why each
+            // move was made (COALESCE(:notes, notes) overwrote the last one).
+            $entry = $note !== '' ? "[{$now} #{$userId} {$recall['status']} -> {$status}] {$note}" : null;
+            $merged = $entry === null
+                ? $recall['notes']
+                : (trim((string) $recall['notes']) === '' ? $entry : rtrim((string) $recall['notes']) . "\n" . $entry);
+
+            $db->prepare("
+                UPDATE pharmacy_batch_recalls
+                SET status = :status,
+                    notes = :notes,
+                    closed_at = CASE WHEN :is_closing = 1 THEN :now ELSE NULL END,
+                    closed_by = CASE WHEN :is_closing2 = 1 THEN :user ELSE NULL END
+                WHERE id = :id
+            ")->execute([
+                'status' => $status,
+                'notes' => $merged,
+                'is_closing' => $isClosing ? 1 : 0,
+                'is_closing2' => $isClosing ? 1 : 0,
+                'now' => $now,
+                'user' => $userId,
+                'id' => $id
+            ]);
+
+            $db->commit();
+        } catch (\Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
 
         return ['success' => true, 'message' => "Batch recall status updated to {$status}."];
     }
