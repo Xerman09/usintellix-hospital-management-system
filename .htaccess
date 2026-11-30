@@ -1,0 +1,18 @@
+# The project folder sits inside the web root (XAMPP htdocs, and the same
+# layout on the live server), so everything in it is downloadable unless it is
+# refused here. The frontend/ and backend/public/ folders are the only parts
+# meant to be served.
+#
+# Hide every dot-path: .git (the full source and its history, which once held
+# backend/.env), .env files, editor and tool folders (.claude, .codegraph, ...).
+# 404 rather than 403, so their existence is not confirmed either.
+<IfModule mod_alias.c>
+    RedirectMatch 404 "(^|/)\.(?!well-known/)"
+</IfModule>
+
+# Fallback for a server without mod_alias: refuse dotfiles by name.
+<IfModule !mod_alias.c>
+    <FilesMatch "^\.">
+        Require all denied
+    </FilesMatch>
+</IfModule>
