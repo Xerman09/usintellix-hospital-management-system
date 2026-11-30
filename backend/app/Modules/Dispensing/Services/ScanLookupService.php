@@ -218,9 +218,11 @@ class ScanLookupService
             $params['wh'] = $warehouseId;
         }
 
+        NearExpiryQuarantineService::ensureTablesExist($db);
         $stmt = $db->prepare(
             "SELECT l.id, l.drug_id, l.lot_number, l.expires_date, l.quantity_on_hand,
                     l.is_active, l.is_quarantined, l.quarantine_reason,
+                    " . NearExpiryQuarantineService::releasedSql('l') . " AS is_released,
                     l.warehouse_id, w.name AS warehouse_name
              FROM drug_inventory_lots l
              JOIN warehouses w ON w.id = l.warehouse_id

@@ -297,6 +297,7 @@ class DispensingService
         // the ones withheld come back as $recalledLots so the screen can say why
         // the stock it can see is smaller than the shelf.
         PharmacyBatchRecallService::ensureTableExists($db);
+        NearExpiryQuarantineService::ensureTablesExist($db);
 
         $drugIds = array_values(array_unique(array_filter(array_column($slip['items'], 'drug_id'))));
         $lots = [];
@@ -311,12 +312,13 @@ class DispensingService
                  FROM drug_inventory_lots l
                  JOIN warehouses w ON w.id = l.warehouse_id AND w.deleted_at IS NULL AND w.is_active = 1
                  WHERE l.deleted_at IS NULL AND l.is_active = 1 AND l.is_quarantined = 0 AND l.quantity_on_hand > 0
-                   AND (l.expires_date IS NULL OR l.expires_date > DATE_ADD(:today, INTERVAL 60 DAY))
+                   AND (l.expires_date IS NULL OR l.expires_date > DATE_ADD(:today, INTERVAL 60 DAY)
+                        OR (l.expires_date >= :today_released AND " . NearExpiryQuarantineService::releasedSql('l') . "))
                    AND NOT EXISTS ({$recalledSql})
                    AND l.drug_id IN (" . implode(',', array_map('intval', $drugIds)) . ")
                  ORDER BY l.expires_date IS NULL, l.expires_date, l.id"
             );
-            $stmt->execute(['today' => $today]);
+            $stmt->execute(['today' => $today, 'today_released' => $today]);
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $l) {
                 $lots[(int) $l['drug_id']][] = [
                     'id' => (int) $l['id'], 'warehouse_id' => (int) $l['warehouse_id'], 'warehouse_name' => $l['warehouse_name'],
@@ -510,6 +512,7 @@ class DispensingService
         // atomic again.
         PrescriptionVerificationService::ensureTableExists($db);
         PharmacyBatchRecallService::ensureTableExists($db);
+        NearExpiryQuarantineService::ensureTablesExist($db);
         $hasChannel = self::ensureChannelColumn($db);
         $channel = Channel::current();
 
@@ -649,13 +652,16 @@ class DispensingService
                 // Lots: the one chosen, else earliest expiry first. Locked until the end.
                 $lotId = (int) ($req['lot_id'] ?? 0) ?: null;
                 $stmt = $db->prepare(
-                    "SELECT id, lot_number, expires_date, quantity_on_hand, is_quarantined, is_active, quarantine_reason FROM drug_inventory_lots
+                    "SELECT id, lot_number, expires_date, quantity_on_hand, is_quarantined, is_active, quarantine_reason,
+                            " . NearExpiryQuarantineService::releasedSql('drug_inventory_lots') . " AS is_released
+                     FROM drug_inventory_lots
                      WHERE drug_id = :drug AND warehouse_id = :wh AND deleted_at IS NULL AND quantity_on_hand > 0"
-                        . ($lotId ? " AND id = :lot" : " AND is_active = 1 AND is_quarantined = 0 AND (expires_date IS NULL OR expires_date > DATE_ADD(:today, INTERVAL 60 DAY))") . "
+                        . ($lotId ? " AND id = :lot" : " AND is_active = 1 AND is_quarantined = 0 AND (expires_date IS NULL OR expires_date > DATE_ADD(:today, INTERVAL 60 DAY)
+                              OR (expires_date >= :today_released AND " . NearExpiryQuarantineService::releasedSql('drug_inventory_lots') . "))") . "
                      ORDER BY expires_date IS NULL, expires_date, id
                      FOR UPDATE"
                 );
-                $stmt->execute(['drug' => $line['drug_id'], 'wh' => $warehouseId, 'today' => $today] + ($lotId ? ['lot' => $lotId] : []));
+                $stmt->execute(['drug' => $line['drug_id'], 'wh' => $warehouseId] + ($lotId ? ['lot' => $lotId] : ['today' => $today, 'today_released' => $today]));
                 $lots = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
                 // Filter out any lot that is under active recall or near-expiry quarantine lock (<60 days)

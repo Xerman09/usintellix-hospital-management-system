@@ -30,8 +30,17 @@ class NearExpiryQuarantineService
         self::ensureTablesExist($db);
     }
 
+    private static bool $schemaChecked = false;
+
     public static function ensureTablesExist(?PDO $db = null): void
     {
+        // Once per request: dispensing now reads the release log too, and the
+        // CREATE TABLE below would implicitly commit an open transaction.
+        if (self::$schemaChecked) {
+            return;
+        }
+        self::$schemaChecked = true;
+
         $db = $db ?: Database::connection();
 
         $db->exec("
@@ -137,10 +146,11 @@ class NearExpiryQuarantineService
                   AND dil.expires_date IS NOT NULL
                   AND dil.expires_date <= :cutoff
                   AND (dil.is_quarantined = 0 OR dil.is_active = 1)
+                  AND NOT (dil.expires_date >= :today AND " . self::releasedSql('dil') . ")
                 ORDER BY dil.expires_date ASC, dil.id ASC
                 FOR UPDATE
             ");
-            $stmt->execute(['cutoff' => $cutoffDate]);
+            $stmt->execute(['cutoff' => $cutoffDate, 'today' => $today]);
             $candidates = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
             $quarantinedCount = 0;
@@ -491,6 +501,30 @@ class NearExpiryQuarantineService
     }
 
     /**
+     * SQL: "this lot was released from quarantine after it was last locked".
+     *
+     * A release used to have no lasting effect on a near-expiry lot. Dispensing
+     * excludes lots expiring within 60 days by DATE, whatever is_quarantined
+     * says, and a released lot (is_quarantined = 0, is_active = 1) matched the
+     * next scan again. So the pharmacist's documented decision to use short-dated
+     * stock was ignored at the counter and undone overnight.
+     *
+     * The release is recorded in pharmacy_quarantine_logs (execution_type
+     * 'quarantine_release', details = {"lot_id":N,...}); that record, dated at
+     * or after the lot's quarantined_at, is what lets the lot past the
+     * near-expiry window. Expiry itself is never overridden.
+     *
+     * @param string $alias the lots table alias in the outer query
+     */
+    public static function releasedSql(string $alias): string
+    {
+        return "EXISTS (SELECT 1 FROM pharmacy_quarantine_logs qrl
+                        WHERE qrl.execution_type = 'quarantine_release'
+                          AND qrl.details LIKE CONCAT('{\"lot_id\":', {$alias}.id, ',%')
+                          AND ({$alias}.quarantined_at IS NULL OR qrl.executed_at >= {$alias}.quarantined_at))";
+    }
+
+    /**
      * Get recent quarantine scan logs.
      */
     public function getLogs(int $limit = 20): array
@@ -524,8 +558,13 @@ class NearExpiryQuarantineService
     /**
      * Check if a lot is blocked from dispensing due to quarantine or near-expiry (<60 days).
      */
-    public static function isLotBlocked(array $lot, int $thresholdDays = 60): ?string
+    public static function isLotBlocked(array $lot, int $thresholdDays = 60, ?bool $released = null): ?string
     {
+        // A lot released from quarantine (see releasedSql) may be used inside
+        // the near-expiry window; the flag can come from the query that loaded
+        // the lot as is_released.
+        $released = $released ?? !empty($lot['is_released']);
+
         if (!empty($lot['is_quarantined'])) {
             return $lot['quarantine_reason'] ?: "Lot is flagged under Quarantine Lock.";
         }
@@ -541,7 +580,7 @@ class NearExpiryQuarantineService
             }
 
             $cutoff = date('Y-m-d', strtotime("+{$thresholdDays} days"));
-            if ($lot['expires_date'] <= $cutoff) {
+            if (!$released && $lot['expires_date'] <= $cutoff) {
                 $days = (int) (new \DateTime($lot['expires_date']))->diff(new \DateTime($today))->format('%a');
                 return "Near-Expiry Quarantine Lock: Lot expires on {$lot['expires_date']} ({$days} days remaining, threshold <{$thresholdDays} days).";
             }
