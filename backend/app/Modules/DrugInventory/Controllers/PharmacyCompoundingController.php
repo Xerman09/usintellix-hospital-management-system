@@ -80,7 +80,13 @@ class PharmacyCompoundingController extends Controller
     {
         $request = new Request();
         $user = Session::get('user');
-        $userId = (int) ($user['id'] ?? 1);
+        $userId = (int) ($user['id'] ?? 0);
+        // Never fall back to user #1: that recorded the action against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($userId <= 0) {
+            $this->error('Your session has no user, so this cannot be recorded. Sign in again.', 401);
+            return;
+        }
 
         $data = [
             'formulation_name' => $request->input('formulation_name'),
@@ -119,7 +125,13 @@ class PharmacyCompoundingController extends Controller
     {
         $request = new Request();
         $user = Session::get('user');
-        $verifierUserId = (int) ($user['id'] ?? 1);
+        $verifierUserId = (int) ($user['id'] ?? 0);
+        // Never fall back to user #1: that recorded the action against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($verifierUserId <= 0) {
+            $this->error('Your session has no user, so this cannot be recorded. Sign in again.', 401);
+            return;
+        }
 
         $recordId = (int) $request->input('compounding_id');
         if ($recordId <= 0) {

@@ -105,7 +105,13 @@ class NarcoticsVaultController extends Controller
     public function recordMovement(): void
     {
         $request = new Request();
-        $actingUserId = (int) (Session::get('user_id') ?? Session::get('user')['id'] ?? 1);
+        $actingUserId = (int) (Session::get('user')['id'] ?? Session::get('user_id') ?? 0);
+        // Never fall back to user #1: that recorded the action against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($actingUserId <= 0) {
+            $this->error('Your session has no user, so this cannot be recorded. Sign in again.', 401);
+            return;
+        }
         $payload = $request->all();
 
         try {
@@ -144,7 +150,13 @@ class NarcoticsVaultController extends Controller
     public function recordShiftAudit(): void
     {
         $request = new Request();
-        $actingUserId = (int) (Session::get('user_id') ?? Session::get('user')['id'] ?? 1);
+        $actingUserId = (int) (Session::get('user')['id'] ?? Session::get('user_id') ?? 0);
+        // Never fall back to user #1: that recorded the action against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($actingUserId <= 0) {
+            $this->error('Your session has no user, so this cannot be recorded. Sign in again.', 401);
+            return;
+        }
         $payload = $request->all();
 
         try {

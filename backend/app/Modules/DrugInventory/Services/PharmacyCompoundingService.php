@@ -296,6 +296,10 @@ class PharmacyCompoundingService
      */
     public function createRecord(array $data, int $userId): array
     {
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Your session has no user, so this cannot be recorded. Sign in again.'];
+        }
+
         $db = Database::connection();
         self::ensureTablesExist($db);
 
@@ -375,7 +379,7 @@ class PharmacyCompoundingService
                 'bud' => $bud,
                 'storage' => $storageCondition,
                 'instruct' => $specialInstructions ?: null,
-                'prep_user' => $userId ?: 1,
+                'prep_user' => $userId,
                 'prep_notes' => $prepNotes ?: null
             ]);
             $recordId = (int) $db->lastInsertId();
@@ -456,6 +460,10 @@ class PharmacyCompoundingService
      */
     public function inspectRecord(int $recordId, array $data, int $verifierUserId): array
     {
+        if ($verifierUserId <= 0) {
+            return ['success' => false, 'message' => 'Your session has no user, so this cannot be recorded. Sign in again.'];
+        }
+
         $db = Database::connection();
         self::ensureTablesExist($db);
 
@@ -505,7 +513,7 @@ class PharmacyCompoundingService
                 updated_at = :now
             WHERE id = :id
         ")->execute([
-            'user' => $verifierUserId ?: 1,
+            'user' => $verifierUserId,
             'now' => $now,
             'dec' => $decision,
             'status' => $newStatus,

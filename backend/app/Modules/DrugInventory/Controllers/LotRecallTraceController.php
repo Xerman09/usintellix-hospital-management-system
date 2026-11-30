@@ -66,7 +66,13 @@ class LotRecallTraceController extends Controller
     {
         $request = new Request();
         $user = Session::get('user');
-        $userId = (int) ($user['id'] ?? 1);
+        $userId = (int) ($user['id'] ?? 0);
+        // Never fall back to user #1: that recorded the action against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($userId <= 0) {
+            $this->error('Your session has no user, so this cannot be recorded. Sign in again.', 401);
+            return;
+        }
 
         $lotNumber = (string) $request->input('lot_number', '');
         $reason = (string) $request->input('reason', 'Immediate Manufacturer / Regulatory Lot Quarantine');
@@ -94,7 +100,13 @@ class LotRecallTraceController extends Controller
     {
         $request = new Request();
         $user = Session::get('user');
-        $userId = (int) ($user['id'] ?? 1);
+        $userId = (int) ($user['id'] ?? 0);
+        // Never fall back to user #1: that recorded the action against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($userId <= 0) {
+            $this->error('Your session has no user, so this cannot be recorded. Sign in again.', 401);
+            return;
+        }
 
         $data = [
             'lot_number' => $request->input('lot_number'),
@@ -123,7 +135,13 @@ class LotRecallTraceController extends Controller
     {
         $request = new Request();
         $user = Session::get('user');
-        $userId = (int) ($user['id'] ?? 1);
+        $userId = (int) ($user['id'] ?? 0);
+        // Never fall back to user #1: that recorded the action against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($userId <= 0) {
+            $this->error('Your session has no user, so this cannot be recorded. Sign in again.', 401);
+            return;
+        }
 
         $outreachId = (int) $request->input('outreach_id');
         if ($outreachId <= 0) {

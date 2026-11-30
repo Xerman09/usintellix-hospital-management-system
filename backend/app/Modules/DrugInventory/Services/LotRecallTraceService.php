@@ -471,6 +471,10 @@ class LotRecallTraceService
      */
     public function quarantineLotStock(string $lotNumber, string $reason, int $userId): array
     {
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Your session has no user, so this cannot be recorded. Sign in again.'];
+        }
+
         $db = Database::connection();
         self::ensureTablesExist($db);
 
@@ -515,7 +519,7 @@ class LotRecallTraceService
             $upStmt->execute([
                 'reason' => mb_substr($reason, 0, 255),
                 'now' => $now,
-                'user' => $userId ?: 1,
+                'user' => $userId,
                 'id' => (int) $l['id']
             ]);
             $affectedCount++;
@@ -531,7 +535,7 @@ class LotRecallTraceService
         ")->execute([
             'cnt' => $affectedCount,
             'qty' => $totalQty,
-            'user' => $userId ?: 1,
+            'user' => $userId,
             'now' => $now,
             'summary' => "Manual lot quarantine lock applied to lot {$lotNumber}: {$reason}",
             'details' => json_encode(['lot_number' => $lotNumber, 'reason' => $reason, 'affected_lots' => array_column($lots, 'id')])
@@ -550,6 +554,10 @@ class LotRecallTraceService
      */
     public function createRecall(array $data, int $userId): array
     {
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Your session has no user, so this cannot be recorded. Sign in again.'];
+        }
+
         $db = Database::connection();
         self::ensureTablesExist($db);
 
@@ -605,7 +613,7 @@ class LotRecallTraceService
             'wh_count' => $hospitalStock['warehouses_count'],
             'pat_count' => $patientDist['unique_patients_count'],
             'disp_units' => $patientDist['total_dispensed_units'],
-            'user' => $userId ?: 1,
+            'user' => $userId,
             'now' => $now,
             'notes' => $notes ?: null
         ]);
@@ -660,6 +668,10 @@ class LotRecallTraceService
      */
     public function updateOutreachStatus(int $outreachId, array $data, int $userId): array
     {
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Your session has no user, so this cannot be recorded. Sign in again.'];
+        }
+
         $db = Database::connection();
         self::ensureTablesExist($db);
 
@@ -699,7 +711,7 @@ class LotRecallTraceService
             'returned' => $unitsReturned,
             'rep' => $replacementIssued,
             'attempts' => $attempts,
-            'user' => $userId ?: 1,
+            'user' => $userId,
             'now' => $now,
             'id' => $outreachId
         ]);
