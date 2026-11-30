@@ -99,7 +99,17 @@ class AuthController extends Controller
         $result = $this->authService->resendTwoFactor();
 
         if (!$result['success']) {
-            $this->error($result['message'], 429, $result['errors'] ?? null);
+            // 429 only for the cooldown. "No pending verification" used to be a
+            // 429 too, so a client that waits and retries on 429 kept the user
+            // waiting for a login that no longer existed.
+            if (!empty($result['no_pending'])) {
+                $status = 401;
+            } elseif (isset($result['errors']['resend_in'])) {
+                $status = 429;
+            } else {
+                $status = 503; // the code could not be sent
+            }
+            $this->error($result['message'], $status, $result['errors'] ?? null);
             return;
         }
 

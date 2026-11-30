@@ -468,6 +468,7 @@ class AuthService
         if (!$userId) {
             return [
                 'success' => false,
+                'no_pending' => true,
                 'message' => 'No pending verification. Please log in again.'
             ];
         }
@@ -498,6 +499,7 @@ class AuthService
             Session::forget('pending_2fa_user_id');
             return [
                 'success' => false,
+                'no_pending' => true,
                 'message' => 'No pending verification. Please log in again.'
             ];
         }
