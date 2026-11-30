@@ -95,6 +95,14 @@ return [
                 '/dispensing', '/dispensing/void', '/dispensing/check', '/dispensing/close',
                 '/dispensing/payment', '/dispensing/refill-request', '/dispensing/refill-decline',
                 '/dispensing/labels/customize', '/dispensing/clinical-verifications/save',
+                // Shelf-side stock work from the pharmacy tablet (Phase 13): receive a
+                // delivery, run and release the near-expiry quarantine, move a recall
+                // along. Destroying stock (/drug-inventory/destroy) is deliberately NOT
+                // here and stays admin-only. Stock counts and transfers open to the
+                // pharmacist through their own role constants instead.
+                '/drug-inventory/receive',
+                '/drug-inventory/quarantine/scan', '/drug-inventory/quarantine/release',
+                '/drug-inventory/recalls/status',
             ],
             'PUT' => [],
             'DELETE' => [],

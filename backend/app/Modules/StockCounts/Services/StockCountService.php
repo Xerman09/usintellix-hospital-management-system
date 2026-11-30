@@ -42,7 +42,10 @@ class StockCountService
 
     public const EDITABLE_STATUSES = ['counting', 'rejected'];
 
-    public const COUNTER_ROLES = PurchaseOrderService::CREATOR_ROLES;
+    // Pharmacists count the pharmacy's own shelves (pharmacy tablet, Phase 13).
+    // They count only: approving the adjustment stays with APPROVER_ROLES, and
+    // never the person who started or submitted the count.
+    public const COUNTER_ROLES = [...PurchaseOrderService::CREATOR_ROLES, 'pharmacist'];
 
     public const APPROVER_ROLES = PurchaseOrderService::APPROVER_ROLES;
 
