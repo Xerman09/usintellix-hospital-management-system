@@ -1000,8 +1000,10 @@ class StockCountService
             return ['success' => false, 'message' => 'Only a count that is not approved yet can be cancelled.'];
         }
 
-        if (!in_array($user['role'] ?? null, array_merge(self::COUNTER_ROLES, self::APPROVER_ROLES), true)) {
-            return ['success' => false, 'message' => 'You cannot cancel stock counts.'];
+        if (!self::mayCancel((string) $count['status'], $user['role'] ?? null)) {
+            return ['success' => false, 'message' => $count['status'] === 'submitted'
+                ? 'This count is waiting for approval, so only an approver can cancel it. Ask them to reject it instead if it needs recounting.'
+                : 'You cannot cancel stock counts.'];
         }
 
         $reason = mb_substr(trim($reason), 0, 255);
@@ -1190,8 +1192,30 @@ class StockCountService
             'can_count' => in_array($r['status'], self::EDITABLE_STATUSES, true) && in_array($role, self::COUNTER_ROLES, true),
             'can_approve' => $viewer !== null && $this->approvalBlocker($r, $viewer) === null,
             'approval_blocker' => $r['status'] === 'submitted' ? $this->approvalBlocker($r, $viewer) : null,
-            'can_cancel' => $open && in_array($role, array_merge(self::COUNTER_ROLES, self::APPROVER_ROLES), true)
+            'can_cancel' => $open && self::mayCancel((string) $r['status'], $role)
         ];
+    }
+
+    /**
+     * May this role cancel a count in this status?
+     *
+     * While a count is being counted (or was sent back), anyone who may count
+     * may abandon it. Once it is SUBMITTED it is waiting for an approver, and
+     * only an approver may cancel it: before, any counter could, so a count
+     * showing a loss could be withdrawn by whoever counted it before the
+     * approver ever saw the difference.
+     */
+    public static function mayCancel(string $status, ?string $role): bool
+    {
+        if (!in_array($status, self::OPEN_STATUSES, true)) {
+            return false;
+        }
+
+        if ($status === 'submitted') {
+            return in_array($role, self::APPROVER_ROLES, true);
+        }
+
+        return in_array($role, array_merge(self::COUNTER_ROLES, self::APPROVER_ROLES), true);
     }
 
     private function fmt(float $value): string
