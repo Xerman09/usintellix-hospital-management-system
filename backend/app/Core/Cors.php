@@ -34,7 +34,10 @@ class Cors
             header("Vary: Origin");
 
             // X-Display-Key: the TV displays' device key (module 9).
-            header("Access-Control-Allow-Headers: Content-Type, X-Display-Key");
+            // X-Client-Channel: which client is calling (the pharmacy tablet
+            // sends 'tablet' on every request; App\Core\Channel). Without it
+            // here a browser build of the tablet failed every preflight.
+            header("Access-Control-Allow-Headers: Content-Type, X-Display-Key, X-Client-Channel");
 
             header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
         }
