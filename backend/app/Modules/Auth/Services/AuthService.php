@@ -881,16 +881,19 @@ class AuthService
             'resend_in' => self::RESEND_COOLDOWN_SECONDS
         ];
 
-        // Mail isn't configured yet (or the send failed) -- fall back to
-        // handing the code back in the response so login still works
-        // while MAIL_PASSWORD is pending, instead of locking everyone out.
+        // The code is never handed back in the response outside a development
+        // machine. It used to be, for every staff account, whenever the email
+        // could not be sent -- so knowing a pharmacist's password was enough to
+        // pass "two-factor" authentication, and making the send fail (a bounced
+        // address, a mail outage) was all it took to get there.
         //
-        // That fallback is for staff only. Handing the code back to whoever typed
-        // the password turns two factors into one, which is tolerable on an internal
-        // account a colleague can vouch for and is not tolerable for a patient
-        // account reached from the open internet: there, a failed send refuses the
-        // login instead.
-        if (!$emailSent && $contact['is_patient']) {
+        // In development (APP_ENV local/development AND APP_DEBUG on) the
+        // fallback stays for staff, so a machine without MAIL_PASSWORD can still
+        // sign in. Patients never get it: theirs is an account reached from the
+        // open internet.
+        $codeInResponse = !$emailSent && !$contact['is_patient'] && self::devCodeFallbackAllowed();
+
+        if (!$emailSent && !$codeInResponse) {
             Session::forget('pending_2fa_user_id');
 
             Database::connection()->prepare(
@@ -898,17 +901,26 @@ class AuthService
                  WHERE user_id = :user_id AND consumed_at IS NULL"
             )->execute(['now' => date('Y-m-d H:i:s'), 'user_id' => $user['id']]);
 
+            if ($contact['is_patient']) {
+                return [
+                    'success' => false,
+                    'message' => empty($contact['email'])
+                        ? 'We have no email address on file for you, so we cannot send your verification code. '
+                            . 'Please ring the hospital to have it added.'
+                        : 'We could not send your verification code just now. Please try again in a few minutes, '
+                            . 'or ring the hospital.'
+                ];
+            }
+
             return [
                 'success' => false,
                 'message' => empty($contact['email'])
-                    ? 'We have no email address on file for you, so we cannot send your verification code. '
-                        . 'Please ring the hospital to have it added.'
-                    : 'We could not send your verification code just now. Please try again in a few minutes, '
-                        . 'or ring the hospital.'
+                    ? 'Your account has no email address for verification codes. Ask IT or HR to add one.'
+                    : 'Your verification code could not be sent just now. Try again in a few minutes, or contact IT.'
             ];
         }
 
-        if (!$emailSent) {
+        if ($codeInResponse) {
             $data['dev_mode'] = true;
             $data['dev_code'] = $code;
         }
@@ -918,6 +930,18 @@ class AuthService
             'message' => 'Verification code sent.',
             'data' => $data
         ];
+    }
+
+    /**
+     * May a staff login get its 2FA code in the response when the email fails?
+     * Only on a development machine: APP_ENV local/development with APP_DEBUG on.
+     */
+    private static function devCodeFallbackAllowed(): bool
+    {
+        $env = strtolower((string) \App\Core\Env::get('APP_ENV', 'production'));
+        $debug = filter_var(\App\Core\Env::get('APP_DEBUG', false), FILTER_VALIDATE_BOOLEAN);
+
+        return $debug && in_array($env, ['local', 'development', 'dev'], true);
     }
 
     /**
