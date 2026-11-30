@@ -73,6 +73,8 @@ class GeneralSettingService
 
         $settings['two_factor_role_ids'] = $this->getTwoFactorRoleIds();
         $settings['timezone'] = $settings['timezone'] ?? self::DEFAULT_TIMEZONE;
+        // So the next request's bootstrap (App\Core\Timezone) runs in it.
+        \App\Core\Timezone::remember($settings['timezone']);
         $settings['timezone_offset'] = (new DateTime('now', new DateTimeZone($settings['timezone'])))->format('P');
         $settings['prescription_validity_days'] = (int) ($settings['prescription_validity_days'] ?? self::DEFAULT_PRESCRIPTION_VALIDITY_DAYS);
         $settings['refill_validity_days'] = (int) ($settings['refill_validity_days'] ?? self::DEFAULT_REFILL_VALIDITY_DAYS);

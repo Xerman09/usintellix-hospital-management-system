@@ -57,6 +57,10 @@ class Env
         }
 
         self::$loaded = true;
+
+        // Every entry point (public/index.php, cron/, bin/) loads the
+        // environment first, so this is where the timezone is set.
+        Timezone::apply();
     }
 
     /**
