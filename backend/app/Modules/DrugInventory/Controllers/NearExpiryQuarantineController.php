@@ -37,7 +37,13 @@ class NearExpiryQuarantineController extends Controller
     {
         $request = new Request();
         $user = Session::get('user');
-        $userId = (int) ($user['id'] ?? 1);
+        $userId = (int) ($user['id'] ?? 0);
+        // Never fall back to user #1: that recorded the change against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($userId <= 0) {
+            $this->error('Your session has no user, so the change cannot be recorded. Sign in again.', 401);
+            return;
+        }
 
         $raw = $request->input('threshold_days');
         $days = null;
@@ -66,7 +72,13 @@ class NearExpiryQuarantineController extends Controller
     {
         $request = new Request();
         $user = Session::get('user');
-        $userId = (int) ($user['id'] ?? 1);
+        $userId = (int) ($user['id'] ?? 0);
+        // Never fall back to user #1: that recorded the change against the
+        // first account (usually the seeded admin) instead of refusing it.
+        if ($userId <= 0) {
+            $this->error('Your session has no user, so the change cannot be recorded. Sign in again.', 401);
+            return;
+        }
 
         $lotId = (int) $request->input('lot_id');
         $reason = (string) $request->input('reason');

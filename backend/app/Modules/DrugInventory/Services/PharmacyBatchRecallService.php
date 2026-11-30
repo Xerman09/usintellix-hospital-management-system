@@ -159,6 +159,9 @@ class PharmacyBatchRecallService
         $fdaRef = !empty($data['fda_advisory_ref']) ? trim((string) $data['fda_advisory_ref']) : null;
         $notes = !empty($data['notes']) ? trim((string) $data['notes']) : null;
 
+        if ($userId <= 0) {
+            return ['success' => false, 'message' => 'Your session has no user, so the recall cannot be recorded. Sign in again.'];
+        }
         if ($drugId <= 0) {
             return ['success' => false, 'message' => 'Please select a valid drug.'];
         }
@@ -216,7 +219,7 @@ class PharmacyBatchRecallService
 
                 $deactivateStmt->execute([
                     'now' => $now,
-                    'user' => $userId ?: 1,
+                    'user' => $userId,
                     'id' => (int) $l['id']
                 ]);
             }
@@ -249,7 +252,7 @@ class PharmacyBatchRecallService
                 'q_count' => $quarantinedCount,
                 'q_qty' => round($quarantinedQty, 3),
                 'p_count' => $affectedCount,
-                'user' => $userId ?: 1,
+                'user' => $userId,
                 'now' => $now,
                 'notes' => $notes
             ]);
