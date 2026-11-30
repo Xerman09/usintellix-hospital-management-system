@@ -34,10 +34,31 @@ class AuthService
      */
     private const RESEND_COOLDOWN_SECONDS = 60;
 
+    /** Failed sign-ins one address may make in LOGIN_IP_WINDOW_SECONDS. */
+    private const LOGIN_IP_MAX_FAILURES = 20;
+
+    private const LOGIN_IP_WINDOW_SECONDS = 900;
+
+    /** The one answer for every wrong username/password combination. */
+    private const INVALID_CREDENTIALS = 'Invalid username or password.';
+
     /**
      * Authenticate a user.
+     *
+     * Nothing about an account is revealed until its password has been
+     * verified. This used to answer "suspended" (with the HR reason),
+     * "decommissioned" and "locked" before checking the password, and told a
+     * wrong password on a real account how many attempts were left while an
+     * unknown username got the plain message -- so anyone could tell which
+     * usernames exist and read their status without knowing a password.
+     *
+     * Failures are also limited per address (LOGIN_IP_MAX_FAILURES per
+     * LOGIN_IP_WINDOW_SECONDS), so one client cannot walk a list of usernames
+     * and lock every account out at once. The per-account lockout (5 failures,
+     * 30 minutes, HIPAA 164.312(a)(2)(i)) stays, but a failure while an
+     * account is already locked no longer pushes the lock further out.
      */
-    public function login(string $username, string $password): array
+    public function login(string $username, string $password, ?string $ip = null): array
     {
         // Basic validation
         $errors = [];
@@ -58,170 +79,83 @@ class AuthService
             ];
         }
 
-        // Username/password failures are kept as one generic error
-        // (not split per field) to avoid leaking which usernames exist.
+        $retryAfter = self::ipBlockedFor($ip);
+        if ($retryAfter > 0) {
+            $minutes = (int) ceil($retryAfter / 60);
+            return [
+                'success' => false,
+                'rate_limited' => true,
+                'retry_after' => $retryAfter,
+                'message' => "Too many failed sign-ins from this device. Wait {$minutes} minute(s) and try again."
+            ];
+        }
+
         $user = (new User())
             ->where('username', $username)
             ->first();
 
         $now = time();
 
-        // Check account lifecycle status (HIPAA § 164.312(a)(2)(i))
-        if ($user) {
-            $userStatus = $user['status'] ?? 'active';
+        // Verify first. For an unknown username a dummy hash is checked so the
+        // response takes as long as it does for a real one.
+        $passwordOk = $user
+            ? password_verify($password, (string) $user['password'])
+            : password_verify($password, self::dummyHash()) && false;
 
-            if ($userStatus === 'suspended') {
-                $reasonText = !empty($user['status_reason']) ? " Reason: {$user['status_reason']}." : "";
-                AuditLogger::log(
-                    AuditLogger::CATEGORY_SECURITY,
-                    AuditLogger::ACTION_LOGIN_FAILED,
-                    "Authentication rejected: account '{$username}' is suspended.{$reasonText}",
-                    null,
-                    (int) $user['id'],
-                    $user['role_id'] ? 'user' : 'patient'
-                );
-
-                return [
-                    'success' => false,
-                    'suspended' => true,
-                    'message' => "Your account has been temporarily suspended by Hospital Administration.{$reasonText} Please contact HR or IT.",
-                    'errors' => [
-                        'username' => "Account suspended.{$reasonText}"
-                    ]
-                ];
-            }
-
-            if ($userStatus === 'decommissioned') {
-                AuditLogger::log(
-                    AuditLogger::CATEGORY_SECURITY,
-                    AuditLogger::ACTION_LOGIN_FAILED,
-                    "Authentication rejected: account '{$username}' is decommissioned.",
-                    null,
-                    (int) $user['id'],
-                    $user['role_id'] ? 'user' : 'patient'
-                );
-
-                return [
-                    'success' => false,
-                    'decommissioned' => true,
-                    'message' => "This account has been decommissioned and is no longer authorized for hospital system access.",
-                    'errors' => [
-                        'username' => "Account decommissioned."
-                    ]
-                ];
-            }
-
-            $isLocked = !empty($user['is_locked']) || $userStatus === 'locked';
-            $lockedUntil = !empty($user['locked_until']) ? strtotime($user['locked_until']) : null;
-
-            if ($isLocked && $lockedUntil !== null && $lockedUntil > $now) {
-                $remainingMinutes = (int) ceil(($lockedUntil - $now) / 60);
-                AuditLogger::log(
-                    AuditLogger::CATEGORY_SECURITY,
-                    AuditLogger::ACTION_LOGIN_FAILED,
-                    "Authentication rejected: account '{$username}' is currently locked until {$user['locked_until']} (HIPAA § 164.312(a)(2)(i)).",
-                    null,
-                    (int) $user['id'],
-                    $user['role_id'] ? 'user' : 'patient'
-                );
-
-                return [
-                    'success' => false,
-                    'locked' => true,
-                    'remaining_minutes' => $remainingMinutes,
-                    'message' => "Account is temporarily locked due to 5 consecutive failed login attempts. Please wait {$remainingMinutes} minute(s) or contact an administrator to unlock your account.",
-                    'errors' => [
-                        'username' => "Account locked. Cooldown remaining: {$remainingMinutes} minute(s)."
-                    ]
-                ];
-            }
-
-            // Administrative manual lock without automatic timeout
-            if ($isLocked && $lockedUntil === null) {
-                AuditLogger::log(
-                    AuditLogger::CATEGORY_SECURITY,
-                    AuditLogger::ACTION_LOGIN_FAILED,
-                    "Authentication rejected: account '{$username}' is administratively locked.",
-                    null,
-                    (int) $user['id'],
-                    $user['role_id'] ? 'user' : 'patient'
-                );
-
-                return [
-                    'success' => false,
-                    'locked' => true,
-                    'message' => "Account is administratively locked. Please contact your system administrator to restore access.",
-                    'errors' => [
-                        'username' => "Account locked administratively."
-                    ]
-                ];
-            }
-
-            // If the 30-minute lockout cooldown has elapsed, auto-unlock
-            if ($lockedUntil !== null && $lockedUntil <= $now) {
-                (new User())->update([
-                    'is_locked' => 0,
-                    'status' => 'active',
-                    'locked_until' => null,
-                    'failed_login_attempts' => 0,
-                    'last_failed_login_at' => null
-                ], (int) $user['id']);
-                $user['is_locked'] = 0;
-                $user['status'] = 'active';
-                $user['locked_until'] = null;
-                $user['failed_login_attempts'] = 0;
-            }
-        }
-
-        if (!$user || !password_verify($password, $user['password'])) {
-            $warningMessage = 'Invalid username or password.';
-            $isNowLocked = false;
-            $remainingMinutes = 0;
+        if (!$passwordOk) {
+            self::recordIpFailure($ip);
 
             if ($user) {
-                $lastFailedAt = !empty($user['last_failed_login_at']) ? strtotime($user['last_failed_login_at']) : null;
+                $lockedUntil = !empty($user['locked_until']) ? strtotime($user['locked_until']) : null;
+                $currentlyLocked = (!empty($user['is_locked']) || ($user['status'] ?? '') === 'locked')
+                    && ($lockedUntil === null || $lockedUntil > $now);
 
-                // Reset attempts to 1 if last failure was > 15 minutes ago (rolling window)
-                if ($lastFailedAt === null || ($now - $lastFailedAt) > 900) {
-                    $attempts = 1;
+                if (!$currentlyLocked) {
+                    $lastFailedAt = !empty($user['last_failed_login_at']) ? strtotime($user['last_failed_login_at']) : null;
+
+                    // Reset attempts to 1 if last failure was > 15 minutes ago (rolling window)
+                    if ($lastFailedAt === null || ($now - $lastFailedAt) > 900 || ($lockedUntil !== null && $lockedUntil <= $now)) {
+                        $attempts = 1;
+                    } else {
+                        $attempts = ((int) $user['failed_login_attempts']) + 1;
+                    }
+
+                    if ($attempts >= 5) {
+                        (new User())->update([
+                            'is_locked' => 1,
+                            'locked_until' => date('Y-m-d H:i:s', $now + (30 * 60)),
+                            'failed_login_attempts' => $attempts,
+                            'last_failed_login_at' => date('Y-m-d H:i:s', $now)
+                        ], (int) $user['id']);
+
+                        AuditLogger::log(
+                            AuditLogger::CATEGORY_SECURITY,
+                            AuditLogger::ACTION_ACCOUNT_LOCKED,
+                            "Account '{$username}' (ID: {$user['id']}) automatically locked for 30 minutes following 5 consecutive failed login attempts.",
+                            null,
+                            (int) $user['id'],
+                            $user['role_id'] ? 'user' : 'patient'
+                        );
+                    } else {
+                        (new User())->update([
+                            'failed_login_attempts' => $attempts,
+                            'last_failed_login_at' => date('Y-m-d H:i:s', $now)
+                        ], (int) $user['id']);
+
+                        AuditLogger::log(
+                            AuditLogger::CATEGORY_AUTH,
+                            AuditLogger::ACTION_LOGIN_FAILED,
+                            "Authentication failure: invalid credentials for username '{$username}' (Attempt {$attempts} of 5)."
+                        );
+                    }
                 } else {
-                    $attempts = ((int) $user['failed_login_attempts']) + 1;
-                }
-
-                if ($attempts >= 5) {
-                    $lockoutUntilStr = date('Y-m-d H:i:s', $now + (30 * 60));
-                    (new User())->update([
-                        'is_locked' => 1,
-                        'locked_until' => $lockoutUntilStr,
-                        'failed_login_attempts' => $attempts,
-                        'last_failed_login_at' => date('Y-m-d H:i:s', $now)
-                    ], (int) $user['id']);
-
                     AuditLogger::log(
                         AuditLogger::CATEGORY_SECURITY,
-                        AuditLogger::ACTION_ACCOUNT_LOCKED,
-                        "Account '{$username}' (ID: {$user['id']}) automatically locked for 30 minutes following 5 consecutive failed login attempts.",
+                        AuditLogger::ACTION_LOGIN_FAILED,
+                        "Authentication failure: invalid credentials for locked account '{$username}'.",
                         null,
                         (int) $user['id'],
                         $user['role_id'] ? 'user' : 'patient'
-                    );
-
-                    $isNowLocked = true;
-                    $remainingMinutes = 30;
-                    $warningMessage = 'Account has been temporarily locked for 30 minutes due to 5 consecutive failed login attempts in accordance with HIPAA § 164.312(a)(2)(i). Please wait 30 minutes or contact an administrator.';
-                } else {
-                    (new User())->update([
-                        'failed_login_attempts' => $attempts,
-                        'last_failed_login_at' => date('Y-m-d H:i:s', $now)
-                    ], (int) $user['id']);
-
-                    $remainingAttempts = 5 - $attempts;
-                    $warningMessage = "Invalid username or password. Warning: {$remainingAttempts} attempt(s) remaining before account lockout.";
-
-                    AuditLogger::log(
-                        AuditLogger::CATEGORY_AUTH,
-                        AuditLogger::ACTION_LOGIN_FAILED,
-                        "Authentication failure: invalid credentials for username '{$username}' (Attempt {$attempts} of 5)."
                     );
                 }
             } else {
@@ -234,15 +168,121 @@ class AuthService
 
             return [
                 'success' => false,
-                'locked' => $isNowLocked,
-                'remaining_minutes' => $remainingMinutes,
-                'message' => $warningMessage,
+                'message' => self::INVALID_CREDENTIALS,
                 'errors' => [
-                    'username' => $warningMessage,
-                    'password' => 'Invalid username or password.'
+                    'username' => self::INVALID_CREDENTIALS,
+                    'password' => self::INVALID_CREDENTIALS
                 ]
             ];
         }
+
+        // The password is right: from here on the account's state may be told
+        // to the person who owns it.
+        $userStatus = $user['status'] ?? 'active';
+
+        if ($userStatus === 'suspended') {
+            $reasonText = !empty($user['status_reason']) ? " Reason: {$user['status_reason']}." : "";
+            AuditLogger::log(
+                AuditLogger::CATEGORY_SECURITY,
+                AuditLogger::ACTION_LOGIN_FAILED,
+                "Authentication rejected: account '{$username}' is suspended.{$reasonText}",
+                null,
+                (int) $user['id'],
+                $user['role_id'] ? 'user' : 'patient'
+            );
+
+            return [
+                'success' => false,
+                'suspended' => true,
+                'message' => "Your account has been temporarily suspended by Hospital Administration.{$reasonText} Please contact HR or IT.",
+                'errors' => [
+                    'username' => "Account suspended.{$reasonText}"
+                ]
+            ];
+        }
+
+        if ($userStatus === 'decommissioned') {
+            AuditLogger::log(
+                AuditLogger::CATEGORY_SECURITY,
+                AuditLogger::ACTION_LOGIN_FAILED,
+                "Authentication rejected: account '{$username}' is decommissioned.",
+                null,
+                (int) $user['id'],
+                $user['role_id'] ? 'user' : 'patient'
+            );
+
+            return [
+                'success' => false,
+                'decommissioned' => true,
+                'message' => "This account has been decommissioned and is no longer authorized for hospital system access.",
+                'errors' => [
+                    'username' => "Account decommissioned."
+                ]
+            ];
+        }
+
+        $isLocked = !empty($user['is_locked']) || $userStatus === 'locked';
+        $lockedUntil = !empty($user['locked_until']) ? strtotime($user['locked_until']) : null;
+
+        if ($isLocked && $lockedUntil !== null && $lockedUntil > $now) {
+            $remainingMinutes = (int) ceil(($lockedUntil - $now) / 60);
+            AuditLogger::log(
+                AuditLogger::CATEGORY_SECURITY,
+                AuditLogger::ACTION_LOGIN_FAILED,
+                "Authentication rejected: account '{$username}' is currently locked until {$user['locked_until']} (HIPAA § 164.312(a)(2)(i)).",
+                null,
+                (int) $user['id'],
+                $user['role_id'] ? 'user' : 'patient'
+            );
+
+            return [
+                'success' => false,
+                'locked' => true,
+                'remaining_minutes' => $remainingMinutes,
+                'message' => "Account is temporarily locked due to 5 consecutive failed login attempts. Please wait {$remainingMinutes} minute(s) or contact an administrator to unlock your account.",
+                'errors' => [
+                    'username' => "Account locked. Cooldown remaining: {$remainingMinutes} minute(s)."
+                ]
+            ];
+        }
+
+        // Administrative manual lock without automatic timeout
+        if ($isLocked && $lockedUntil === null) {
+            AuditLogger::log(
+                AuditLogger::CATEGORY_SECURITY,
+                AuditLogger::ACTION_LOGIN_FAILED,
+                "Authentication rejected: account '{$username}' is administratively locked.",
+                null,
+                (int) $user['id'],
+                $user['role_id'] ? 'user' : 'patient'
+            );
+
+            return [
+                'success' => false,
+                'locked' => true,
+                'message' => "Account is administratively locked. Please contact your system administrator to restore access.",
+                'errors' => [
+                    'username' => "Account locked administratively."
+                ]
+            ];
+        }
+
+        // The 30-minute cooldown has elapsed: auto-unlock.
+        if ($lockedUntil !== null && $lockedUntil <= $now) {
+            (new User())->update([
+                'is_locked' => 0,
+                'status' => 'active',
+                'locked_until' => null,
+                'failed_login_attempts' => 0,
+                'last_failed_login_at' => null
+            ], (int) $user['id']);
+            $user['is_locked'] = 0;
+            $user['status'] = 'active';
+            $user['locked_until'] = null;
+            $user['failed_login_attempts'] = 0;
+        }
+
+        self::clearIpFailures($ip);
 
         // On successful credential match, reset any failed attempt counters
         if (!empty($user['failed_login_attempts']) || !empty($user['locked_until']) || !empty($user['is_locked'])) {
@@ -308,6 +348,60 @@ class AuthService
         }
 
         return $this->grantSession($user, $employee);
+    }
+
+    /** A bcrypt hash of nothing in particular, for timing-equal misses. */
+    private static function dummyHash(): string
+    {
+        static $hash = null;
+        return $hash ??= password_hash('not-a-real-password-' . random_int(0, PHP_INT_MAX), PASSWORD_DEFAULT);
+    }
+
+    private static function ipKey(?string $ip): ?string
+    {
+        $ip = trim((string) $ip);
+        return $ip === '' ? null : 'login_fail_' . sha1($ip);
+    }
+
+    /** Seconds this address must wait, or 0 when it may try. */
+    private static function ipBlockedFor(?string $ip): int
+    {
+        $key = self::ipKey($ip);
+        if ($key === null) {
+            return 0;
+        }
+
+        $entry = \App\Core\Cache::get($key);
+        if (!is_array($entry) || (int) ($entry['count'] ?? 0) < self::LOGIN_IP_MAX_FAILURES) {
+            return 0;
+        }
+
+        return max(0, (int) $entry['started'] + self::LOGIN_IP_WINDOW_SECONDS - time());
+    }
+
+    private static function recordIpFailure(?string $ip): void
+    {
+        $key = self::ipKey($ip);
+        if ($key === null) {
+            return;
+        }
+
+        $entry = \App\Core\Cache::get($key);
+        $now = time();
+        if (!is_array($entry) || (int) ($entry['started'] ?? 0) + self::LOGIN_IP_WINDOW_SECONDS <= $now) {
+            $entry = ['started' => $now, 'count' => 0];
+        }
+        $entry['count'] = (int) $entry['count'] + 1;
+
+        \App\Core\Cache::set($key, $entry, max(1, (int) $entry['started'] + self::LOGIN_IP_WINDOW_SECONDS - $now));
+    }
+
+    private static function clearIpFailures(?string $ip): void
+    {
+        $key = self::ipKey($ip);
+        if ($key !== null) {
+            \App\Core\Cache::forget($key);
+        }
     }
 
     /**

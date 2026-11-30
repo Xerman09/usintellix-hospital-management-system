@@ -28,7 +28,13 @@ class AuthController extends Controller
         $username = trim($request->input('username', ''));
         $password = $request->input('password', '');
 
-        $result = $this->authService->login($username, $password);
+        $result = $this->authService->login($username, $password, $this->callerIp());
+
+        if (!empty($result['rate_limited'])) {
+            header('Retry-After: ' . (int) ($result['retry_after'] ?? 900));
+            $this->json(['success' => false, 'message' => $result['message'], 'rate_limited' => true], 429);
+            return;
+        }
 
         if (!$result['success']) {
             $payload = [
