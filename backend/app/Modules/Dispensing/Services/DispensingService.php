@@ -51,6 +51,14 @@ class DispensingService
 {
     public const ROLES = ['admin', 'receptionist', 'doctor'];
 
+    /**
+     * Who may make the independent second check of a high-alert dispensing.
+     * The dispensing routes are open to ROLES plus the pharmacist grant, and
+     * check() used to accept any of them -- so a receptionist could "check" a
+     * pharmacist's insulin or opioid. Only the tablet refused non-pharmacists.
+     */
+    public const CHECKER_ROLES = ['pharmacist', 'admin'];
+
     public const STATUS_LABELS = [
         'pending' => 'To dispense', 'partial' => 'Partly dispensed', 'dispensed' => 'Dispensed',
         'closed' => 'Closed', 'none' => 'Nothing to dispense'
@@ -955,6 +963,8 @@ class DispensingService
                 $message = 'This dispensing has no high-alert medicine, so it doesn\'t need a second check.';
             } elseif ((int) $dispense['created_by'] === (int) $user['id']) {
                 $message = 'You prepared this dispensing, so someone else has to check it.';
+            } elseif (!\App\Core\RoleAccess::inList((string) ($user['role'] ?? ''), self::CHECKER_ROLES)) {
+                $message = 'A high-alert medicine has to be checked by a pharmacist. Ask a pharmacist to sign in and check it.';
             } elseif (!$confirmed) {
                 $this->rollBack($db, $owns);
                 return ['success' => false, 'message' => 'Tick every point once you have checked it.', 'errors' => ['confirmed' => 'Tick every point.']];
