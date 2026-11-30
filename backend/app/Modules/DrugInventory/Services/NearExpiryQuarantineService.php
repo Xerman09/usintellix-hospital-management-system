@@ -374,46 +374,112 @@ class NearExpiryQuarantineService
             return ['success' => false, 'message' => 'Please provide a documented clinical or administrative reason to release this lot from quarantine.'];
         }
 
-        $stmt = $db->prepare("SELECT * FROM drug_inventory_lots WHERE id = :id AND deleted_at IS NULL");
-        $stmt->execute(['id' => $lotId]);
-        $lot = $stmt->fetch(PDO::FETCH_ASSOC);
+        // Before the transaction: its CREATE TABLE IF NOT EXISTS would commit
+        // the transaction implicitly on the first call of a request.
+        PharmacyBatchRecallService::ensureTableExists($db);
 
-        if (!$lot) {
-            return ['success' => false, 'message' => 'Inventory lot not found.'];
+        // Locked for the length of the release so a concurrent scan, receipt or
+        // recall cannot change the lot between the checks and the update.
+        $ownsTx = !$db->inTransaction();
+        if ($ownsTx) {
+            $db->beginTransaction();
         }
 
-        $now = date('Y-m-d H:i:s');
-        $note = "Quarantine released by User #{$userId}: {$reason}";
+        try {
+            $stmt = $db->prepare("SELECT * FROM drug_inventory_lots WHERE id = :id AND deleted_at IS NULL FOR UPDATE");
+            $stmt->execute(['id' => $lotId]);
+            $lot = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        $db->prepare("
-            UPDATE drug_inventory_lots
-            SET is_quarantined = 0,
-                is_active = 1,
-                quarantine_reason = :note,
-                updated_at = :now,
-                updated_by = :user
-            WHERE id = :id
-        ")->execute([
-            'note' => mb_substr($note, 0, 255),
-            'now' => $now,
-            'user' => $userId,
-            'id' => $lotId
-        ]);
+            $refusal = $lot ? self::releaseRefusal($db, $lot) : 'Inventory lot not found.';
+            if ($refusal !== null) {
+                if ($ownsTx) {
+                    $db->rollBack();
+                }
+                return ['success' => false, 'message' => $refusal];
+            }
 
-        $db->prepare("
-            INSERT INTO pharmacy_quarantine_logs
-                (execution_type, threshold_days, target_date, lots_quarantined_count, total_quantity_quarantined, executed_by, executed_at, summary_notes, details)
-            VALUES
-                ('quarantine_release', 60, CURDATE(), 1, :qty, :user, :now, :summary, :details)
-        ")->execute([
-            'qty' => (float) $lot['quantity_on_hand'],
-            'user' => $userId,
-            'now' => $now,
-            'summary' => "Lot {$lot['lot_number']} quarantine released: {$reason}",
-            'details' => json_encode(['lot_id' => $lotId, 'reason' => $reason, 'lot_number' => $lot['lot_number']])
-        ]);
+            $now = date('Y-m-d H:i:s');
+            $note = "Quarantine released by User #{$userId}: {$reason}";
+
+            $db->prepare("
+                UPDATE drug_inventory_lots
+                SET is_quarantined = 0,
+                    is_active = 1,
+                    quarantine_reason = :note,
+                    updated_at = :now,
+                    updated_by = :user
+                WHERE id = :id
+            ")->execute([
+                'note' => mb_substr($note, 0, 255),
+                'now' => $now,
+                'user' => $userId,
+                'id' => $lotId
+            ]);
+
+            $db->prepare("
+                INSERT INTO pharmacy_quarantine_logs
+                    (execution_type, threshold_days, target_date, lots_quarantined_count, total_quantity_quarantined, executed_by, executed_at, summary_notes, details)
+                VALUES
+                    ('quarantine_release', 60, CURDATE(), 1, :qty, :user, :now, :summary, :details)
+            ")->execute([
+                'qty' => (float) $lot['quantity_on_hand'],
+                'user' => $userId,
+                'now' => $now,
+                'summary' => "Lot {$lot['lot_number']} quarantine released: {$reason}",
+                'details' => json_encode(['lot_id' => $lotId, 'reason' => $reason, 'lot_number' => $lot['lot_number']])
+            ]);
+
+            if ($ownsTx) {
+                $db->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($ownsTx && $db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
 
         return ['success' => true, 'message' => "Lot {$lot['lot_number']} released from quarantine."];
+    }
+
+    /**
+     * Why this lot may NOT be released, or null when it may.
+     *
+     * The release used to flip any lot id to active with only a non-empty
+     * reason, which also reactivated expired stock and lots a recall had
+     * locked (a recall sets is_active = 0 without is_quarantined). The tablet
+     * refused expired lots on its side only. Now the server refuses:
+     *   - a lot that is not in quarantine at all (nothing to release; a
+     *     recall-locked lot falls here, since a recall never sets the flag);
+     *   - an expired lot -- expired stock is never dispensable;
+     *   - any lot number that has ever been recalled for this medicine.
+     */
+    public static function releaseRefusal(PDO $db, array $lot): ?string
+    {
+        if (empty($lot['is_quarantined'])) {
+            return "Lot {$lot['lot_number']} is not in quarantine, so there is nothing to release. "
+                . 'A lot locked by a recall is handled from the recall, not released here.';
+        }
+
+        if (!empty($lot['expires_date']) && substr((string) $lot['expires_date'], 0, 10) < date('Y-m-d')) {
+            return "Lot {$lot['lot_number']} expired on " . substr((string) $lot['expires_date'], 0, 10)
+                . ' and can never be released. Record it for destruction instead.';
+        }
+
+        PharmacyBatchRecallService::ensureTableExists($db);
+        $stmt = $db->prepare(
+            "SELECT recall_number, status FROM pharmacy_batch_recalls
+             WHERE drug_id = :drug AND lot_number = :lot
+             ORDER BY id DESC LIMIT 1"
+        );
+        $stmt->execute(['drug' => (int) $lot['drug_id'], 'lot' => trim((string) $lot['lot_number'])]);
+        $recall = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($recall) {
+            return "Lot {$lot['lot_number']} is under batch recall {$recall['recall_number']} ({$recall['status']}), "
+                . 'so it cannot be released from quarantine.';
+        }
+
+        return null;
     }
 
     /**
