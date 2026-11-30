@@ -25,8 +25,11 @@ class AuthController extends Controller
     {
         $request = new Request();
 
-        $username = trim($request->input('username', ''));
-        $password = $request->input('password', '');
+        // A JSON body can carry arrays or numbers here; trim() on an array threw
+        // a TypeError under strict_types and the client got a 500 instead of
+        // "Username is required." Anything that is not a string counts as empty.
+        $username = trim(self::stringInput($request, 'username'));
+        $password = self::stringInput($request, 'password');
 
         $result = $this->authService->login($username, $password, $this->callerIp());
 
@@ -76,7 +79,7 @@ class AuthController extends Controller
     {
         $request = new Request();
 
-        $code = trim($request->input('code', ''));
+        $code = trim(self::stringInput($request, 'code'));
 
         $result = $this->authService->verifyTwoFactor($code);
 
@@ -396,6 +399,13 @@ class AuthController extends Controller
      * them and rate limiting by address becomes rate limiting by whatever the
      * attacker last typed.
      */
+    /** A request field as a string; arrays, objects and null become ''. Numbers are kept. */
+    private static function stringInput(Request $request, string $key): string
+    {
+        $value = $request->input($key, '');
+        return is_string($value) || is_int($value) || is_float($value) ? (string) $value : '';
+    }
+
     private function callerIp(): ?string
     {
         $direct = $_SERVER['REMOTE_ADDR'] ?? null;
