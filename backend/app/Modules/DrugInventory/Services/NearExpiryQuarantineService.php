@@ -18,6 +18,13 @@ class NearExpiryQuarantineService
 {
     public const DEFAULT_THRESHOLD_DAYS = 60;
 
+    /**
+     * The widest window a scan may use. Without a cap, one request with
+     * threshold_days = 36500 locked every lot at every location and stopped
+     * dispensing hospital-wide until each lot was released by hand.
+     */
+    public const MAX_THRESHOLD_DAYS = 180;
+
     public static function ensureTableExists(?PDO $db = null): void
     {
         self::ensureTablesExist($db);
@@ -104,7 +111,8 @@ class NearExpiryQuarantineService
         self::ensureTablesExist($db);
 
         $settings = $this->getSettings();
-        $days = ($thresholdDays !== null && $thresholdDays > 0) ? $thresholdDays : ($settings['near_expiry_days'] ?: self::DEFAULT_THRESHOLD_DAYS);
+        $days = ($thresholdDays !== null && $thresholdDays > 0) ? $thresholdDays : ((int) ($settings['near_expiry_days'] ?? 0) ?: self::DEFAULT_THRESHOLD_DAYS);
+        $days = max(1, min(self::MAX_THRESHOLD_DAYS, (int) $days));
         $today = date('Y-m-d');
         $cutoffDate = date('Y-m-d', strtotime("+{$days} days"));
         $now = date('Y-m-d H:i:s');

@@ -39,7 +39,15 @@ class NearExpiryQuarantineController extends Controller
         $user = Session::get('user');
         $userId = (int) ($user['id'] ?? 1);
 
-        $days = $request->input('threshold_days') ? (int) $request->input('threshold_days') : null;
+        $raw = $request->input('threshold_days');
+        $days = null;
+        if ($raw !== null && $raw !== '') {
+            if (!is_numeric($raw) || (int) $raw < 1 || (int) $raw > NearExpiryQuarantineService::MAX_THRESHOLD_DAYS) {
+                $this->error('The scan window must be between 1 and ' . NearExpiryQuarantineService::MAX_THRESHOLD_DAYS . ' days.', 422);
+                return;
+            }
+            $days = (int) $raw;
+        }
 
         $result = $this->service->runQuarantineScan($days, 'manual_scan', $userId);
 
