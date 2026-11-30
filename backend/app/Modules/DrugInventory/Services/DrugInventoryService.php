@@ -500,6 +500,18 @@ class DrugInventoryService
             return ['success' => false, 'message' => 'This drug only allows one lot, and another lot still has stock.'];
         }
 
+        // A recalled lot number is a bad batch for good. Receiving into it used
+        // to set the lot active again and ADD the delivery to the recalled units
+        // still on hand (a recall locks lots without zeroing them), so once the
+        // recall left active/quarantined that recalled stock was dispensable.
+        $recall = $this->recallForLot($drugId, $lotNumber);
+        if ($recall) {
+            return ['success' => false, 'message' => 'Validation failed.', 'errors' => [
+                'lot_number' => "Lot {$lotNumber} of this medicine was recalled ({$recall['recall_number']}, {$recall['status']}). "
+                    . 'Do not receive it; return it to the supplier.'
+            ]];
+        }
+
         $db = Database::connection();
         // Receiving a delivery (Pharmacy > Receiving) calls this once per
         // line inside its own transaction -- join it rather than nesting.
@@ -516,7 +528,8 @@ class DrugInventoryService
                 (new DrugInventoryLot())->update([
                     'quantity_on_hand' => (float) $existingLot['quantity_on_hand'] + $quantity,
                     'expires_date' => $existingLot['expires_date'] ?? $expiresDate,
-                    'is_active' => 1,
+                    // A quarantined lot stays locked: a delivery is not a release.
+                    'is_active' => !empty($existingLot['is_quarantined']) ? 0 : 1,
                     'updated_at' => date('Y-m-d H:i:s'),
                     'updated_by' => $userId
                 ], $lotId);
@@ -1177,6 +1190,33 @@ class DrugInventoryService
         $stmt->execute(['id' => $drugId]);
 
         return (int) $stmt->fetchColumn();
+    }
+
+    /**
+     * The latest recall of this medicine's lot number, in any status, or null.
+     *
+     * Queried directly rather than through PharmacyBatchRecallService: Receiving
+     * calls receiveStock() inside its own transaction, and that service's
+     * CREATE TABLE IF NOT EXISTS would commit it implicitly. A missing table
+     * simply means nothing was ever recalled.
+     */
+    private function recallForLot(int $drugId, string $lotNumber): ?array
+    {
+        try {
+            $stmt = Database::connection()->prepare(
+                "SELECT recall_number, status FROM pharmacy_batch_recalls
+                 WHERE drug_id = :drug AND lot_number = :lot
+                 ORDER BY id DESC LIMIT 1"
+            );
+            $stmt->execute(['drug' => $drugId, 'lot' => trim($lotNumber)]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            return $row ?: null;
+        } catch (\PDOException $e) {
+            if ($e->getCode() === '42S02') {
+                return null;
+            }
+            throw $e;
+        }
     }
 
     private function findLot(int $drugId, string $lotNumber, int $warehouseId, ?int $facilityId): ?array
